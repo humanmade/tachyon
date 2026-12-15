@@ -35,6 +35,7 @@ Tachyon requires the following Lambda Function spec:
   - S3_REGION=my-bucket-region
   - S3_ENDPOINT=http://my-custom-endpoint (optional)
   - S3_FORCE_PATH_STYLE=1 (optional)
+  - S3_SIGN_REQUESTS=true (optional) — sign S3 requests with the function's own IAM role, so Tachyon can read a private bucket. Without it, requests that are not presigned are sent unsigned and only public-read objects can be served. The role needs `s3:GetObject` on the bucket (and `kms:Decrypt` if the bucket uses a KMS key).
 
 Take the `lambda.zip` from the latest release and upload it to your function.
 
