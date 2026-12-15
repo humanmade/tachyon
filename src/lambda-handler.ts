@@ -50,7 +50,8 @@ const streamify_handler: StreamifyHandler = async ( event, response ) => {
 		s3_response = await getS3File( config, key, args );
 	} catch ( e: any ) {
 		// An AccessDenied error means the file is either protected, or doesn't exist.
-		if ( e.Code === 'AccessDenied' ) {
+		// NoSuchKey is returned instead when requests are signed by a role that can list the bucket.
+		if ( e.Code === 'AccessDenied' || e.Code === 'NoSuchKey' || e.name === 'NoSuchKey' ) {
 			const metadata = {
 				statusCode: 404,
 				headers: {

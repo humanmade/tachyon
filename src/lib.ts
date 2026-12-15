@@ -45,9 +45,23 @@ function clamp( val: number | string, min: number, max: number ): number {
 }
 
 /**
+ * Whether S3 requests should keep Tachyon's own pass-through signer.
+ *
+ * The pass-through signer sends the request unsigned, or reuses the caller's
+ * presigned signature. That only works for public-read objects (or presigned
+ * URLs). When S3_SIGN_REQUESTS is "true", requests that are not presigned are
+ * signed with the function's own credentials instead, so Tachyon can read a
+ * private bucket.
+ */
+export function shouldUsePassthroughSigner( args: Args, signRequests: boolean ): boolean {
+	return !! args['X-Amz-Algorithm'] || ! signRequests;
+}
+
+/**
  * Get a file from S3/
  */
 export async function getS3File( config: Config, key: string, args: Args ): Promise<GetObjectCommandOutput> {
+	const signRequests = process.env.S3_SIGN_REQUESTS === 'true';
 	const s3 = new S3Client( {
 		...config,
 		// Opt out of default integrity protection (WHEN_SUPPORTED, added in
@@ -55,52 +69,54 @@ export async function getS3File( config: Config, key: string, args: Args ): Prom
 		// params break our reuse of the caller's presigned signature below.
 		requestChecksumCalculation: 'WHEN_REQUIRED',
 		responseChecksumValidation: 'WHEN_REQUIRED',
-		signer: {
-			/**
-			 *
-			 * @param request
-			 */
-			sign: async request => {
-				if ( ! args['X-Amz-Algorithm'] ) {
-					// Add referer to the request headers on non-presigned URLs
-					// Presigned URLs works without the referer header
-					if (args.referer) {
-						request.headers = request.headers || {};
-						request.headers['referer'] = args.referer;
+		...( shouldUsePassthroughSigner( args, signRequests ) ? {
+			signer: {
+				/**
+				 *
+				 * @param request
+				 */
+				sign: async request => {
+					if ( ! args['X-Amz-Algorithm'] ) {
+						// Add referer to the request headers on non-presigned URLs
+						// Presigned URLs works without the referer header
+						if (args.referer) {
+							request.headers = request.headers || {};
+							request.headers['referer'] = args.referer;
+						}
+						return request;
 					}
+					const presignedParamNames = [
+						'X-Amz-Algorithm',
+						'X-Amz-Content-Sha256',
+						'X-Amz-Credential',
+						'X-Amz-SignedHeaders',
+						'X-Amz-Expires',
+						'X-Amz-Signature',
+						'X-Amz-Date',
+						'X-Amz-Security-Token',
+					] as const;
+					const presignedParams: { [K in ( typeof presignedParamNames )[number]]?: string } = {}; // eslint-disable-line no-unused-vars
+					const signedHeaders = ( args['X-Amz-SignedHeaders']?.split( ';' ) || [] ).map( header => header.toLowerCase().trim() );
+
+					for ( const paramName of presignedParamNames ) {
+						if ( args[paramName] ) {
+							presignedParams[paramName] = args[paramName];
+						}
+					}
+
+					const headers: typeof request.headers = {};
+					for ( const header in request.headers ) {
+						if ( signedHeaders.includes( header.toLowerCase() ) ) {
+							headers[header] = request.headers[header];
+						}
+					}
+					request.query = presignedParams;
+
+					request.headers = headers;
 					return request;
-				}
-				const presignedParamNames = [
-					'X-Amz-Algorithm',
-					'X-Amz-Content-Sha256',
-					'X-Amz-Credential',
-					'X-Amz-SignedHeaders',
-					'X-Amz-Expires',
-					'X-Amz-Signature',
-					'X-Amz-Date',
-					'X-Amz-Security-Token',
-				] as const;
-				const presignedParams: { [K in ( typeof presignedParamNames )[number]]?: string } = {}; // eslint-disable-line no-unused-vars
-				const signedHeaders = ( args['X-Amz-SignedHeaders']?.split( ';' ) || [] ).map( header => header.toLowerCase().trim() );
-
-				for ( const paramName of presignedParamNames ) {
-					if ( args[paramName] ) {
-						presignedParams[paramName] = args[paramName];
-					}
-				}
-
-				const headers: typeof request.headers = {};
-				for ( const header in request.headers ) {
-					if ( signedHeaders.includes( header.toLowerCase() ) ) {
-						headers[header] = request.headers[header];
-					}
-				}
-				request.query = presignedParams;
-
-				request.headers = headers;
-				return request;
+				},
 			},
-		},
+		} : {} ),
 	} );
 
 	const command = new GetObjectCommand( {
